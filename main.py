@@ -661,6 +661,7 @@ style="padding:13px;width:100%;border-radius:8px;background:#17263a;color:white;
  <div class="card"><strong>IA Adaptativa</strong>
   <div id="adaptiveInfluence">Aguardando dados...</div>
   <div class="menor" id="adaptiveProbability">Probabilidade: --</div>
+  <div class="menor" id="adaptiveDirectionalProbability">Modelo online — COMPRA: -- | VENDA: --</div>
   <div class="menor" id="adaptiveSamples">Amostras: --</div>
   <div class="menor" id="adaptiveReturn">Retorno médio: --</div>
   <div class="menor" id="adaptiveReason">--</div>
@@ -1011,6 +1012,13 @@ async function atualizarAnaliseHibrida(){
   hybridSet("adaptiveProbability",dadosAtivos && prob!=null?
    "Probabilidade estimada: "+Number(prob).toFixed(2)+"%":
    "Probabilidade estimada: --");
+  const chanceCompra=adaptive.probabilidade_compra_pct;
+  const chanceVenda=adaptive.probabilidade_venda_pct;
+  hybridSet("adaptiveDirectionalProbability",
+   "Modelo online — COMPRA: "+
+   (chanceCompra==null?"--":Number(chanceCompra).toFixed(2)+"%")+
+   " | VENDA: "+
+   (chanceVenda==null?"--":Number(chanceVenda).toFixed(2)+"%"));
   hybridSet("adaptiveSamples",dadosAtivos && amostras!=null?
    "Padrões semelhantes: "+amostras:"Padrões semelhantes: --");
   hybridSet("adaptiveReturn",dadosAtivos && retorno!=null?

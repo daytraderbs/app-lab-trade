@@ -1,3 +1,4 @@
+from pathlib import Path
 from collections import defaultdict
 from math import sqrt
 
@@ -97,7 +98,7 @@ def analyze_history(rows):
         "taxa_acerto": round(acertos / (acertos + erros) * 100, 2)
         if acertos + erros else 0,
         "desempenho_por_regime": desempenho,
-        "recalibracao_automatica": True,
+        "recalibracao_automatica": False,
         "execucao_automatica": False,
     }
 
@@ -113,20 +114,38 @@ def avaliar_padroes(rows, regime, sinal, atuais):
     candidatos = []
 
     for r in rows:
-        if r.get("status") != "FINALIZADO":
+        if r.get("aprendizado_status") != "FINALIZADO":
             continue
-        if r.get("sinal") != sinal:
+        if r.get("aprendizado_criterio") != "ABERTURA_FECHAMENTO_V2":
             continue
-        if r.get("resultado") not in ("ACERTO", "ERRO", "EMPATE"):
+
+        movimento = r.get("movimento_real")
+        if movimento not in ("ALTA", "BAIXA", "NEUTRO"):
             continue
 
         features = extrair_features(r)
-        retorno = numero(r.get("retorno_pct"))
-        if features is None or retorno is None:
+        retorno_bruto = numero(r.get("movimento_retorno_pct"))
+
+        if features is None or retorno_bruto is None:
             continue
 
+        if sinal == "COMPRA":
+            resultado = (
+                "ACERTO" if movimento == "ALTA"
+                else "ERRO" if movimento == "BAIXA"
+                else "EMPATE"
+            )
+            retorno = retorno_bruto
+        else:
+            resultado = (
+                "ACERTO" if movimento == "BAIXA"
+                else "ERRO" if movimento == "ALTA"
+                else "EMPATE"
+            )
+            retorno = -retorno_bruto
+
         mesmo_regime = (r.get("regime") or "NAO_CLASSIFICADO") == regime
-        candidatos.append((features, r["resultado"], retorno, mesmo_regime))
+        candidatos.append((features, resultado, retorno, mesmo_regime))
 
     do_regime = [x for x in candidatos if x[3]]
     usar_regime = len(do_regime) >= MIN_AMOSTRAS
@@ -144,19 +163,20 @@ def avaliar_padroes(rows, regime, sinal, atuais):
     total_peso = sum(pesos)
 
     wins = sum(
-        p for p, (_, x) in zip(pesos, vizinhos)
-        if x[1] == "ACERTO"
+        peso for peso, (_, item) in zip(pesos, vizinhos)
+        if item[1] == "ACERTO"
     )
     perdas = sum(
-        p for p, (_, x) in zip(pesos, vizinhos)
-        if x[1] == "ERRO"
+        peso for peso, (_, item) in zip(pesos, vizinhos)
+        if item[1] == "ERRO"
     )
 
     if wins + perdas == 0:
         return None
 
-    retorno = sum(
-        p * x[2] for p, (_, x) in zip(pesos, vizinhos)
+    retorno_medio = sum(
+        peso * item[2]
+        for peso, (_, item) in zip(pesos, vizinhos)
     ) / total_peso
 
     return {
@@ -164,10 +184,10 @@ def avaliar_padroes(rows, regime, sinal, atuais):
         "probabilidade_estimada_pct": round(
             wins / (wins + perdas) * 100, 2
         ),
-        "retorno_medio_pct": round(retorno, 6),
+        "retorno_medio_pct": round(retorno_medio, 6),
         "regime_correspondente": usar_regime,
         "distancia_media": round(
-            sum(p * d for p, (d, _) in zip(pesos, vizinhos))
+            sum(peso * d for peso, (d, _) in zip(pesos, vizinhos))
             / total_peso, 4
         ),
     }
@@ -189,6 +209,8 @@ def evaluate_decision(
         "influencia": "SEM_EVIDENCIA",
         "amostras": 0,
         "probabilidade_estimada_pct": None,
+        "probabilidade_compra_pct": None,
+        "probabilidade_venda_pct": None,
         "taxa_acerto": None,
         "retorno_medio_pct": None,
         "motivo": "",
@@ -201,11 +223,47 @@ def evaluate_decision(
         resultado["motivo"] = "Indicadores atuais incompletos."
         return resultado
 
-    direcoes = (
-        [sinal_base]
-        if sinal_base in ("COMPRA", "VENDA")
-        else ["COMPRA", "VENDA"]
+    online = prever_modelo_online(
+        current_features or {}, (resumo_adaptativo or {}).get("online_model")
     )
+    if online is not None:
+        prob_alta = online["probabilidade_alta_pct"]
+        prob_baixa = online["probabilidade_baixa_pct"]
+
+        resultado.update({
+            "metodo": "APRENDIZADO_INCREMENTAL_LOGISTICO",
+            "modelo_online": online,
+            "amostras": online["amostras"],
+            "taxa_acerto": online["acuracia_prequential_pct"],
+            "probabilidade_estimada_pct": max(prob_alta, prob_baixa),
+            "probabilidade_compra_pct": prob_alta,
+            "probabilidade_venda_pct": prob_baixa,
+        })
+
+        if prob_alta >= 58:
+            resultado["decisao"] = "COMPRA"
+            resultado["influencia"] = "APRENDIZADO_ONLINE"
+            resultado["motivo"] = (
+                f"Modelo incremental: probabilidade de alta "
+                f"{prob_alta:.2f}% em {online['amostras']} amostras."
+            )
+        elif prob_baixa >= 58:
+            resultado["decisao"] = "VENDA"
+            resultado["influencia"] = "APRENDIZADO_ONLINE"
+            resultado["motivo"] = (
+                f"Modelo incremental: probabilidade de baixa "
+                f"{prob_baixa:.2f}% em {online['amostras']} amostras."
+            )
+        else:
+            resultado["motivo"] = (
+                f"Modelo online sem direção suficientemente forte: "
+                f"alta {prob_alta:.2f}%, baixa {prob_baixa:.2f}%."
+            )
+
+        return resultado
+
+    # A IA adaptativa avalia as duas direções sem depender do sinal-base.
+    direcoes = ["COMPRA", "VENDA"]
 
     avaliadas = []
 
@@ -213,6 +271,15 @@ def evaluate_decision(
         padrao = avaliar_padroes(rows, regime, direcao, atuais)
         if padrao is not None:
             avaliadas.append((direcao, padrao))
+
+    resultado["probabilidade_compra_pct"] = next(
+        (item["probabilidade_estimada_pct"] for direcao, item in avaliadas
+         if direcao == "COMPRA"), None
+    )
+    resultado["probabilidade_venda_pct"] = next(
+        (item["probabilidade_estimada_pct"] for direcao, item in avaliadas
+         if direcao == "VENDA"), None
+    )
 
     if not avaliadas:
         resultado["motivo"] = (
@@ -281,4 +348,205 @@ def avaliar_duas_direcoes(rows, regime, current_features):
         "motivo": "Comparação histórica independente por direção.",
         "compra": saida["compra"],
         "venda": saida["venda"],
+    }
+
+
+# ============================================================
+# APRENDIZADO INCREMENTAL PERSISTENTE
+# Aprende a direção do candle seguinte usando todos os cenários.
+# ============================================================
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+
+DB_APRENDIZADO = Path(__file__).with_name("adaptive_memory.db")
+MIN_AMOSTRAS_ONLINE = 50
+TAXA_APRENDIZADO = 0.08
+
+
+def _conexao_aprendizado():
+    con = sqlite3.connect(str(DB_APRENDIZADO), timeout=20)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS modelo_online (
+            timeframe TEXT PRIMARY KEY,
+            pesos TEXT NOT NULL,
+            amostras INTEGER NOT NULL DEFAULT 0,
+            altas INTEGER NOT NULL DEFAULT 0,
+            baixas INTEGER NOT NULL DEFAULT 0,
+            acertos_prequential INTEGER NOT NULL DEFAULT 0,
+            brier_total REAL NOT NULL DEFAULT 0,
+            atualizado_em TEXT
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS eventos_aprendidos (
+            evento_id TEXT PRIMARY KEY,
+            timeframe TEXT NOT NULL,
+            timestamp INTEGER NOT NULL,
+            direcao TEXT NOT NULL
+        )
+    """)
+    return con
+
+
+def _vetor_online(features):
+    if features is None:
+        return None
+
+    return [
+        1.0,
+        max(-1.0, min(1.0, features[0] / 5.0)),
+        max(-1.0, min(1.0, features[1] / 5.0)),
+        max(-1.0, min(1.0, (features[2] - 0.5) * 2.0)),
+        max(-1.0, min(1.0, features[3] / 5.0)),
+        max(-1.0, min(1.0, features[4] / 5.0)),
+        max(0.0, min(1.0, features[5] / 0.05)),
+    ]
+
+
+def _sigmoid(valor):
+    valor = max(-30.0, min(30.0, valor))
+    return 1.0 / (1.0 + __import__("math").exp(-valor))
+
+
+def registrar_aprendizado(row, timeframe):
+    features = extrair_features(row)
+    vetor = _vetor_online(features)
+
+    if vetor is None:
+        return False
+
+    direcao = row.get("movimento_real")
+    if direcao not in ("ALTA", "BAIXA"):
+        return False
+
+    timestamp = int(row["timestamp"])
+    chave_modelo = f"{timeframe}:ABERTURA_FECHAMENTO_V2"
+    evento_id = f"{chave_modelo}:{timestamp}"
+    alvo = 1.0 if direcao == "ALTA" else 0.0
+
+    con = _conexao_aprendizado()
+    try:
+        with con:
+            inserido = con.execute(
+                """INSERT OR IGNORE INTO eventos_aprendidos
+                   (evento_id, timeframe, timestamp, direcao)
+                   VALUES (?, ?, ?, ?)""",
+                (evento_id, str(timeframe), timestamp, direcao)
+            ).rowcount
+
+            if not inserido:
+                return False
+
+            registro = con.execute(
+                "SELECT pesos, amostras, altas, baixas, "
+                "acertos_prequential, brier_total "
+                "FROM modelo_online WHERE timeframe=?",
+                (chave_modelo,)
+            ).fetchone()
+
+            if registro:
+                pesos = json.loads(registro[0])
+                n, altas, baixas, acertos, brier = registro[1:]
+            else:
+                pesos = [0.0] * len(vetor)
+                n = altas = baixas = acertos = 0
+                brier = 0.0
+
+            prob = _sigmoid(sum(w * x for w, x in zip(pesos, vetor)))
+            previsao = 1 if prob >= 0.5 else 0
+
+            if previsao == int(alvo):
+                acertos += 1
+
+            brier += (prob - alvo) ** 2
+
+            erro = alvo - prob
+            for i in range(len(pesos)):
+                regularizacao = 0.001 * pesos[i] if i else 0.0
+                pesos[i] += TAXA_APRENDIZADO * (
+                    erro * vetor[i] - regularizacao
+                )
+
+            n += 1
+            altas += int(alvo == 1.0)
+            baixas += int(alvo == 0.0)
+
+            con.execute("""
+                INSERT OR REPLACE INTO modelo_online
+                (timeframe, pesos, amostras, altas, baixas,
+                 acertos_prequential, brier_total, atualizado_em)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                chave_modelo, json.dumps(pesos), n, altas, baixas,
+                acertos, brier,
+                datetime.now(timezone.utc).isoformat()
+            ))
+
+        return True
+    finally:
+        con.close()
+
+
+def resumo_modelo_online(timeframe):
+    con = _conexao_aprendizado()
+    try:
+        registro = con.execute(
+            "SELECT pesos, amostras, altas, baixas, "
+            "acertos_prequential, brier_total, atualizado_em "
+            "FROM modelo_online WHERE timeframe=?",
+            (f"{timeframe}:ABERTURA_FECHAMENTO_V2",)
+        ).fetchone()
+
+        if not registro:
+            return {
+                "status": "EM_APRENDIZADO",
+                "metodo": "REGRESSAO_LOGISTICA_INCREMENTAL",
+                "amostras": 0,
+                "minimo_para_decisao": MIN_AMOSTRAS_ONLINE,
+                "execucao_automatica": False
+            }
+
+        pesos, n, altas, baixas, acertos, brier, atualizado = registro
+
+        return {
+            "status": "ATIVO" if n >= MIN_AMOSTRAS_ONLINE else "EM_APRENDIZADO",
+            "metodo": "REGRESSAO_LOGISTICA_INCREMENTAL",
+            "pesos": json.loads(pesos),
+            "amostras": n,
+            "altas": altas,
+            "baixas": baixas,
+            "acuracia_prequential_pct": round(acertos / n * 100, 2) if n else 0,
+            "brier_medio": round(brier / n, 5) if n else None,
+            "minimo_para_decisao": MIN_AMOSTRAS_ONLINE,
+            "atualizado_em": atualizado,
+            "execucao_automatica": False
+        }
+    finally:
+        con.close()
+
+
+def prever_modelo_online(current_features, modelo):
+    if not isinstance(modelo, dict):
+        return None
+
+    n = int(modelo.get("amostras", 0))
+    pesos = modelo.get("pesos")
+
+    if n < MIN_AMOSTRAS_ONLINE or not isinstance(pesos, list):
+        return None
+
+    vetor = _vetor_online(extrair_features(current_features or {}))
+    if vetor is None or len(pesos) != len(vetor):
+        return None
+
+    prob = _sigmoid(sum(w * x for w, x in zip(pesos, vetor)))
+
+    return {
+        "probabilidade_alta_pct": round(prob * 100, 2),
+        "probabilidade_baixa_pct": round((1 - prob) * 100, 2),
+        "amostras": n,
+        "acuracia_prequential_pct": modelo.get("acuracia_prequential_pct"),
+        "brier_medio": modelo.get("brier_medio")
     }

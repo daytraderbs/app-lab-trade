@@ -13,7 +13,7 @@ from iqoptionapi.ws.chanels.changebalance import Changebalance
 from indicators import calculate_indicators
 from strategy import generate_signal
 from market_regime import classify_market
-from adaptive_engine import analyze_history
+from adaptive_engine import analyze_history, registrar_aprendizado, resumo_modelo_online
 
 IQ_USER = os.environ["IQ_USER"]
 IQ_PASS = os.environ["IQ_PASS"]
@@ -77,7 +77,15 @@ COLUNAS = [
     "regime",
     "status",
     "resultado",
-    "retorno_pct"
+    "retorno_pct",
+    "aprendizado_status",
+    "movimento_real",
+    "movimento_retorno_pct",
+    "aprendizado_criterio",
+    "adaptive_sinal",
+    "adaptive_status",
+    "adaptive_resultado",
+    "adaptive_retorno_pct"
 ]
 
 
@@ -206,48 +214,120 @@ def atualizar_resultados(rows, candles):
     mapa = {int(c["from"]): c for c in candles}
     alterado = False
 
+    # Mantém intacta a avaliação histórica dos sinais COMPRA/VENDA.
     for row in rows:
-        if row["status"] != "PENDENTE":
+        if row.get("status") != "PENDENTE":
             continue
 
-        proximo_timestamp = int(row["timestamp"]) + TIMEFRAME
-        candle = mapa.get(proximo_timestamp)
-
+        candle = mapa.get(int(row["timestamp"]) + TIMEFRAME)
         if candle is None:
             continue
 
         abertura = float(candle["open"])
         fechamento = float(candle["close"])
-
         if abertura <= 0:
             continue
 
         retorno = (fechamento - abertura) / abertura * 100
-        sinal = row["sinal"]
+        sinal = row.get("sinal")
 
         if sinal == "COMPRA":
-            resultado = (
-                "ACERTO" if retorno > 0
-                else "ERRO" if retorno < 0
-                else "EMPATE"
-            )
+            resultado = "ACERTO" if retorno > 0 else "ERRO" if retorno < 0 else "EMPATE"
         else:
             retorno = -retorno
-            resultado = (
-                "ACERTO" if retorno > 0
-                else "ERRO" if retorno < 0
-                else "EMPATE"
-            )
+            resultado = "ACERTO" if retorno > 0 else "ERRO" if retorno < 0 else "EMPATE"
 
         row["status"] = "FINALIZADO"
         row["resultado"] = resultado
         row["retorno_pct"] = round(retorno, 6)
         alterado = True
 
-        print(
-            f"Resultado {sinal}: {resultado} | "
-            f"Retorno: {retorno:.6f}%"
+        print(f"Resultado {sinal}: {resultado} | Retorno: {retorno:.6f}%")
+
+    # Avaliação independente dos vereditos adaptativos.
+    for row in rows:
+        if row.get("adaptive_status") != "PENDENTE":
+            continue
+
+        candle = mapa.get(int(row["timestamp"]) + TIMEFRAME)
+        if candle is None:
+            continue
+
+        abertura = float(candle["open"])
+        fechamento = float(candle["close"])
+        if abertura <= 0:
+            continue
+
+        retorno = (fechamento - abertura) / abertura * 100
+        sinal = row.get("adaptive_sinal")
+
+        if sinal == "COMPRA":
+            resultado = "ACERTO" if retorno > 0 else "ERRO" if retorno < 0 else "EMPATE"
+        elif sinal == "VENDA":
+            retorno = -retorno
+            resultado = "ACERTO" if retorno > 0 else "ERRO" if retorno < 0 else "EMPATE"
+        elif sinal == "AGUARDAR":
+            row["adaptive_status"] = "FINALIZADO"
+            row["adaptive_resultado"] = "AGUARDAR"
+            row["adaptive_retorno_pct"] = 0
+            alterado = True
+            print("Resultado ADAPTATIVO: AGUARDAR | sem operação.")
+            continue
+        else:
+            continue
+
+        row["adaptive_status"] = "FINALIZADO"
+        row["adaptive_resultado"] = resultado
+        row["adaptive_retorno_pct"] = round(retorno, 6)
+        alterado = True
+
+        print(f"Resultado ADAPTATIVO {sinal}: {resultado} | Retorno: {retorno:.6f}%")
+
+    # Aprendizado direcional: inclui COMPRA, VENDA e AGUARDAR.
+    for row in rows:
+        if row.get("aprendizado_status") != "PENDENTE":
+            continue
+
+        candle = mapa.get(int(row["timestamp"]) + TIMEFRAME)
+        if candle is None:
+            continue
+
+        abertura_seguinte = float(candle["open"])
+        fechamento_seguinte = float(candle["close"])
+
+        if abertura_seguinte <= 0:
+            continue
+
+        retorno_movimento = (
+            (fechamento_seguinte - abertura_seguinte)
+            / abertura_seguinte * 100
         )
+
+        if retorno_movimento > 0:
+            movimento = "ALTA"
+        elif retorno_movimento < 0:
+            movimento = "BAIXA"
+        else:
+            movimento = "NEUTRO"
+
+        row["movimento_real"] = movimento
+        row["movimento_retorno_pct"] = round(retorno_movimento, 6)
+        row["aprendizado_criterio"] = "ABERTURA_FECHAMENTO_V2"
+        row["aprendizado_status"] = "FINALIZADO"
+        alterado = True
+
+        if movimento in ("ALTA", "BAIXA"):
+            try:
+                atualizado = registrar_aprendizado(
+                    row, "1m" if TIMEFRAME == 60 else "15m"
+                )
+                if atualizado:
+                    print(
+                        f"Aprendizado atualizado: {movimento} | "
+                        f"candle {row['timestamp']}"
+                    )
+            except Exception as erro:
+                print(f"Falha no aprendizado incremental: {erro}")
 
     return alterado
 
@@ -555,10 +635,39 @@ def enviar_estado_render(rows, candles):
 
     total = acertos + erros
 
+    adaptativos_finalizados = [
+        r for r in rows
+        if r.get("adaptive_status") == "FINALIZADO"
+        and r.get("adaptive_sinal") in ("COMPRA", "VENDA")
+    ]
+    adaptativa_aguardares = sum(
+        r.get("adaptive_status") == "FINALIZADO"
+        and r.get("adaptive_sinal") == "AGUARDAR"
+        for r in rows
+    )
+    adaptive_acertos = sum(
+        r.get("adaptive_resultado") == "ACERTO"
+        for r in adaptativos_finalizados
+    )
+    adaptive_erros = sum(
+        r.get("adaptive_resultado") == "ERRO"
+        for r in adaptativos_finalizados
+    )
+    adaptive_empates = sum(
+        r.get("adaptive_resultado") == "EMPATE"
+        for r in adaptativos_finalizados
+    )
+    adaptive_total = adaptive_acertos + adaptive_erros
+
+    resumo = analyze_history(rows)
+    resumo["online_model"] = resumo_modelo_online(
+        "1m" if TIMEFRAME == 60 else "15m"
+    )
+
     payload = {
         "latest": rows[-1] if rows else {},
         "history": rows[-300:],
-        "adaptive": analyze_history(rows),
+        "adaptive": resumo,
         "candles": [formatar_candle(c) for c in candles[-205:]],
         "stats": {
             "avaliadas": len(finalizados),
@@ -566,7 +675,16 @@ def enviar_estado_render(rows, candles):
             "erros": erros,
             "empates": empates,
             "pendentes": sum(r["status"] == "PENDENTE" for r in rows),
-            "taxa_acerto": round(acertos / total * 100, 2) if total else 0
+            "taxa_acerto": round(acertos / total * 100, 2) if total else 0,
+            "taxa_acerto_adaptativa": (
+                round(adaptive_acertos / adaptive_total * 100, 2)
+                if adaptive_total else None
+            ),
+            "adaptativa_avaliadas": len(adaptativos_finalizados),
+            "adaptativa_aguardares": adaptativa_aguardares,
+            "adaptativa_acertos": adaptive_acertos,
+            "adaptativa_erros": adaptive_erros,
+            "adaptativa_empates": adaptive_empates
         },
         "pair": ATIVO,
         "timeframe": "1m" if TIMEFRAME == 60 else "15m",
@@ -582,6 +700,47 @@ def enviar_estado_render(rows, candles):
         )
         resposta.raise_for_status()
         print("Painel Render: dados sincronizados.")
+
+        base_url = RENDER_URL.rsplit("/api/", 1)[0]
+        resposta_ia = requests.get(
+            f"{base_url}/api/v1/hybrid-analysis",
+            headers={"X-Trader-Token": TOKEN_SEGURANCA},
+            timeout=15
+        )
+        resposta_ia.raise_for_status()
+        resultado_ia = resposta_ia.json()
+
+        adaptativo = resultado_ia.get("adaptive_analysis") or {}
+        print("\\n=== VEREDITO ÚNICO DA IA ===")
+        print("DECISÃO:", resultado_ia.get("decision", "AGUARDAR"))
+        print("MÉTODO:", adaptativo.get("metodo", adaptativo.get("method", "--")))
+        print("AMOSTRAS:", adaptativo.get("amostras", adaptativo.get("samples", "--")))
+        print("CHANCE COMPRA:", adaptativo.get("probabilidade_compra_pct", "--"), "%")
+        print("CHANCE VENDA:", adaptativo.get("probabilidade_venda_pct", "--"), "%")
+
+        decisao_adaptativa = adaptativo.get("decisao", "AGUARDAR")
+        if decisao_adaptativa in ("COMPRA", "VENDA", "AGUARDAR") and rows:
+            timestamp_atual = int(rows[-1]["timestamp"])
+            row_atual = next(
+                (
+                    r for r in reversed(rows)
+                    if int(r.get("timestamp", 0)) == timestamp_atual
+                ),
+                None
+            )
+
+            if row_atual is not None and not row_atual.get("adaptive_sinal"):
+                row_atual["adaptive_sinal"] = decisao_adaptativa
+                row_atual["adaptive_status"] = "PENDENTE"
+                row_atual["adaptive_resultado"] = ""
+                row_atual["adaptive_retorno_pct"] = ""
+                salvar_historico(rows)
+                print("Veredito adaptativo registrado:", decisao_adaptativa)
+
+        motivos = resultado_ia.get("decision_reasons", [])
+        if isinstance(motivos, list):
+            for motivo in motivos[:3]:
+                print("-", motivo)
 
     except requests.RequestException as erro:
         print(f"Falha ao sincronizar com Render: {erro}")
@@ -779,7 +938,11 @@ def executar():
                         else "SEM_OPERACAO"
                     ),
                     "resultado": "",
-                    "retorno_pct": ""
+                    "retorno_pct": "",
+                    "aprendizado_status": "PENDENTE",
+                    "movimento_real": "",
+                    "movimento_retorno_pct": "",
+                    "aprendizado_criterio": ""
                 }
 
                 rows.append(row)
