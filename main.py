@@ -636,6 +636,7 @@ style="padding:13px;width:100%;border-radius:8px;background:#17263a;color:white;
 <div class="grid">
 <div class="card">SINAL ATUAL<div class="valor" id="sinal">Aguardando dados</div></div>
 <div class="card">TAXA DE ACERTO<div class="valor" id="taxa">--</div></div>
+<div class="card">TAXA DE ACERTO IA HÍBRIDA<div class="valor" id="taxaAdaptativa">--</div></div>
 <div class="card">AVALIADAS<div class="valor" id="avaliadas">0</div></div>
 <div class="card">ACERTOS / ERROS<div class="valor" id="resultado">0 / 0</div></div>
 <div class="card">CONEXÃO DO ROBÔ<div class="valor" id="conexao">AGUARDANDO</div></div>
@@ -914,7 +915,7 @@ async function atualizar(){
 
   if(!online){
    document.getElementById('sinal').textContent='AGUARDAR';
-   ['taxa','avaliadas','resultado','rsi','macd','atr'].forEach(id=>{
+   ['taxa','taxaAdaptativa','avaliadas','resultado','rsi','macd','atr'].forEach(id=>{
     document.getElementById(id).textContent='--';
    });
    document.getElementById('detalhe').textContent=
@@ -930,6 +931,7 @@ async function atualizar(){
   const x=d.latest||{},s=d.stats||{};
   document.getElementById('sinal').textContent=x.sinal||'AGUARDAR';
   document.getElementById('taxa').textContent=(s.taxa_acerto??0)+'%';
+  document.getElementById('taxaAdaptativa').textContent=s.taxa_acerto_adaptativa==null?'--':s.taxa_acerto_adaptativa+'%';
   document.getElementById('avaliadas').textContent=s.avaliadas??0;
   document.getElementById('resultado').textContent=(s.acertos??0)+' / '+(s.erros??0);
   document.getElementById("rsi").textContent=x.rsi_14!=null?Number(x.rsi_14).toFixed(2):"--";
