@@ -197,14 +197,11 @@ def evaluate_decision(
     rows, regime, sinal_base, resumo_adaptativo=None,
     current_features=None
 ):
-    historico = analyze_history(rows)
-
     resultado = {
         "participacao": True,
         "status": "ATIVA",
-        "metodo": "SIMILARIDADE_DE_PADROES",
+        "metodo": "APRENDIZADO_INCREMENTAL_LOGISTICO",
         "regime": regime,
-        "sinal_base": sinal_base,
         "decisao": "AGUARDAR",
         "influencia": "SEM_EVIDENCIA",
         "amostras": 0,
@@ -214,140 +211,70 @@ def evaluate_decision(
         "taxa_acerto": None,
         "retorno_medio_pct": None,
         "motivo": "",
-        "historico": historico,
         "execucao_automatica": False,
     }
 
     atuais = extrair_features(current_features or {})
     if atuais is None:
+        resultado["status"] = "AGUARDANDO_DADOS"
         resultado["motivo"] = "Indicadores atuais incompletos."
         return resultado
 
     online = prever_modelo_online(
-        current_features or {}, (resumo_adaptativo or {}).get("online_model")
-    )
-    if online is not None:
-        prob_alta = online["probabilidade_alta_pct"]
-        prob_baixa = online["probabilidade_baixa_pct"]
-
-        resultado.update({
-            "metodo": "APRENDIZADO_INCREMENTAL_LOGISTICO",
-            "modelo_online": online,
-            "amostras": online["amostras"],
-            "taxa_acerto": online["acuracia_prequential_pct"],
-            "probabilidade_estimada_pct": max(prob_alta, prob_baixa),
-            "probabilidade_compra_pct": prob_alta,
-            "probabilidade_venda_pct": prob_baixa,
-        })
-
-        if prob_alta >= 58:
-            resultado["decisao"] = "COMPRA"
-            resultado["influencia"] = "APRENDIZADO_ONLINE"
-            resultado["motivo"] = (
-                f"Modelo incremental: probabilidade de alta "
-                f"{prob_alta:.2f}% em {online['amostras']} amostras."
-            )
-        elif prob_baixa >= 58:
-            resultado["decisao"] = "VENDA"
-            resultado["influencia"] = "APRENDIZADO_ONLINE"
-            resultado["motivo"] = (
-                f"Modelo incremental: probabilidade de baixa "
-                f"{prob_baixa:.2f}% em {online['amostras']} amostras."
-            )
-        else:
-            resultado["motivo"] = (
-                f"Modelo online sem direção suficientemente forte: "
-                f"alta {prob_alta:.2f}%, baixa {prob_baixa:.2f}%."
-            )
-
-        return resultado
-
-    # A IA adaptativa avalia as duas direções sem depender do sinal-base.
-    direcoes = ["COMPRA", "VENDA"]
-
-    avaliadas = []
-
-    for direcao in direcoes:
-        padrao = avaliar_padroes(rows, regime, direcao, atuais)
-        if padrao is not None:
-            avaliadas.append((direcao, padrao))
-
-    resultado["probabilidade_compra_pct"] = next(
-        (item["probabilidade_estimada_pct"] for direcao, item in avaliadas
-         if direcao == "COMPRA"), None
-    )
-    resultado["probabilidade_venda_pct"] = next(
-        (item["probabilidade_estimada_pct"] for direcao, item in avaliadas
-         if direcao == "VENDA"), None
+        current_features or {},
+        (resumo_adaptativo or {}).get("online_model")
     )
 
-    if not avaliadas:
+    if online is None:
+        resultado["status"] = "AGUARDANDO_MODELO"
         resultado["motivo"] = (
-            "Histórico semelhante insuficiente para avaliar as direções."
+            "Modelo incremental indisponível ou sem amostras suficientes. "
+            "Método antigo desativado; decisão mantida em AGUARDAR."
         )
         return resultado
 
-    melhor_direcao, melhor_padrao = max(
-        avaliadas,
-        key=lambda item: (
-            item[1]["probabilidade_estimada_pct"],
-            item[1]["retorno_medio_pct"]
-        )
-    )
-
-    prob = melhor_padrao["probabilidade_estimada_pct"]
-    retorno = melhor_padrao["retorno_medio_pct"]
+    prob_alta = online["probabilidade_alta_pct"]
+    prob_baixa = online["probabilidade_baixa_pct"]
 
     resultado.update({
-        "amostras": melhor_padrao["amostras_semelhantes"],
-        "probabilidade_estimada_pct": prob,
-        "taxa_acerto": prob,
-        "retorno_medio_pct": retorno,
-        "distancia_media": melhor_padrao["distancia_media"],
-        "regime_correspondente": melhor_padrao["regime_correspondente"],
-        "direcao_avaliada": melhor_direcao,
+        "modelo_online": online,
+        "amostras": online["amostras"],
+        "taxa_acerto": online["acuracia_prequential_pct"],
+        "probabilidade_estimada_pct": max(prob_alta, prob_baixa),
+        "probabilidade_compra_pct": prob_alta,
+        "probabilidade_venda_pct": prob_baixa,
     })
 
-    if prob >= 55 and retorno > 0:
-        resultado["decisao"] = melhor_direcao
-        resultado["influencia"] = "APOIO_PREDITIVO"
+    if prob_alta >= 58:
+        resultado["decisao"] = "COMPRA"
+        resultado["influencia"] = "APRENDIZADO_ONLINE"
         resultado["motivo"] = (
-            "Direção selecionada por padrões históricos semelhantes "
-            "com probabilidade mínima e retorno médio positivo."
+            f"Modelo incremental: probabilidade de alta "
+            f"{prob_alta:.2f}% em {online['amostras']} amostras."
         )
-    elif prob < 45 or retorno < 0:
-        resultado["influencia"] = "BLOQUEIO_PREDITIVO"
+    elif prob_baixa >= 58:
+        resultado["decisao"] = "VENDA"
+        resultado["influencia"] = "APRENDIZADO_ONLINE"
         resultado["motivo"] = (
-            "Padrões semelhantes historicamente desfavoráveis."
+            f"Modelo incremental: probabilidade de baixa "
+            f"{prob_baixa:.2f}% em {online['amostras']} amostras."
         )
     else:
-        resultado["motivo"] = "Evidência histórica inconclusiva."
+        resultado["motivo"] = (
+            f"Modelo online sem direção suficientemente forte: "
+            f"alta {prob_alta:.2f}%, baixa {prob_baixa:.2f}%."
+        )
 
     resultado["execucao_automatica"] = False
     return resultado
 
 
 def avaliar_duas_direcoes(rows, regime, current_features):
-    atuais = extrair_features(current_features or {})
-    if atuais is None:
-        return {
-            "status": "SEM_DADOS",
-            "motivo": "Indicadores atuais incompletos.",
-            "compra": None,
-            "venda": None,
-        }
-
-    saida = {}
-    for sinal in ("COMPRA", "VENDA"):
-        saida[sinal.lower()] = avaliar_padroes(
-            rows, regime, sinal, atuais
-        )
-
     return {
-        "status": "ATIVA" if any(saida.values()) else "SEM_EVIDENCIA",
-        "motivo": "Comparação histórica independente por direção.",
-        "compra": saida["compra"],
-        "venda": saida["venda"],
+        "status": "DESATIVADA",
+        "motivo": "Comparação pelo método antigo desativada.",
+        "compra": None,
+        "venda": None,
     }
 
 
