@@ -636,7 +636,7 @@ style="padding:13px;width:100%;border-radius:8px;background:#17263a;color:white;
 <div class="grid">
 <div class="card">SINAL ATUAL<div class="valor" id="sinal">Aguardando dados</div></div>
 <div class="card">TAXA DE ACERTO<div class="valor" id="taxa">--</div></div>
-<div class="card">TAXA DE ACERTO IA HÍBRIDA<div class="valor" id="taxaAdaptativa">--</div></div>
+<div class="card">TAXA DE ACERTO IA ADAPTATIVA<div class="valor" id="taxaAdaptativa">--</div></div>
 <div class="card">AVALIADAS<div class="valor" id="avaliadas">0</div></div>
 <div class="card">ACERTOS / ERROS<div class="valor" id="resultado">0 / 0</div></div>
 <div class="card">CONEXÃO DO ROBÔ<div class="valor" id="conexao">AGUARDANDO</div></div>
@@ -663,7 +663,8 @@ style="padding:13px;width:100%;border-radius:8px;background:#17263a;color:white;
   <div class="menor" id="adaptiveProbability">Probabilidade: --</div>
   <div class="menor" id="adaptiveDirectionalProbability">Modelo online — COMPRA: -- | VENDA: --</div>
   <div class="menor" id="adaptiveSamples">Amostras: --</div>
-  <div class="menor" id="adaptiveReturn">Retorno médio: --</div>
+  <div class="menor" id="adaptivePerformance">Desempenho real: aguardando resultados.</div>
+  <div class="menor" id="adaptiveReturn">Retorno médio estimado: --</div>
   <div class="menor" id="adaptiveReason">--</div>
   <div class="menor" id="adaptiveDirections" style="margin-top:10px">Comparação COMPRA/VENDA: aguardando dados.</div>
  </div>
@@ -933,6 +934,18 @@ async function atualizar(){
   document.getElementById('sinal').textContent=x.sinal||'AGUARDAR';
   document.getElementById('taxa').textContent=(s.taxa_acerto??0)+'%';
   document.getElementById('taxaAdaptativa').textContent=s.taxa_acerto_adaptativa==null?'--':s.taxa_acerto_adaptativa+'%';
+  const adaptAvaliadas=s.adaptativa_avaliadas??0;
+  const adaptAcertos=s.adaptativa_acertos??0;
+  const adaptErros=s.adaptativa_erros??0;
+  const adaptEmpates=s.adaptativa_empates??0;
+  const adaptAguardares=s.adaptativa_aguardares??0;
+  const adaptPerformance=document.getElementById('adaptivePerformance');
+  if(adaptPerformance) adaptPerformance.textContent=
+   'Previsões concluídas: '+adaptAvaliadas+
+   ' | Acertos: '+adaptAcertos+
+   ' | Erros: '+adaptErros+
+   ' | Empates: '+adaptEmpates+
+   ' | AGUARDAR: '+adaptAguardares;
   document.getElementById('avaliadas').textContent=s.avaliadas??0;
   document.getElementById('resultado').textContent=(s.acertos??0)+' / '+(s.erros??0);
   document.getElementById("rsi").textContent=x.rsi_14!=null?Number(x.rsi_14).toFixed(2):"--";
